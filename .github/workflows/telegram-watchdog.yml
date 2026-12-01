@@ -6,19 +6,20 @@ on:
     paths:
       - ".github/workflows/telegram-watchdog.yml"
       - "telegram_watchdog.py"
-  # Hourly replacement; the prior runner is stopped when the new run starts.
+  # Backup triggers: keep a successor pending without interrupting an active check.
   schedule:
-    - cron: "37 * * * *"
+    - cron: "7,17,27,37,47,57 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
+  actions: write
 
-# A new deployment or hourly replacement must stop the old version.
-# Otherwise the previous long-lived runner keeps sending obsolete alerts.
+# Only one watchdog may run at a time. Do not cancel active runs on scheduled triggers.
+# Queued successors refresh the latest code and state before starting.
 concurrency:
   group: telegram-station-watchdog-continuous
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   check:
@@ -46,36 +47,52 @@ jobs:
           cat .watchdog_state.json
           python3 -m py_compile telegram_watchdog.py
 
-          # Watch continuously; next hourly run or new deployment replaces this one.
-          end=$(( $(date +%s) + 20400 ))
+          # Leave time for a clean handoff before the hosted runner timeout.
+          end=$(( $(date +%s) + 19200 ))
           pass=0
 
           while [ "$(date +%s)" -lt "$end" ]; do
             pass=$((pass+1))
             echo "Watchdog pass $pass at $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
 
-            if python3 telegram_watchdog.py; then
-              if ! git diff --quiet -- .watchdog_state.json; then
-                git add .watchdog_state.json
-                git commit -m "Update watchdog state"
+            if ! python3 telegram_watchdog.py; then
+              echo "Watchdog pass partially failed; retrying in 60 seconds"
+            fi
 
-                # Rebase only when a real state transition must be persisted.
-                # This avoids an unnecessary network operation every minute.
-                for attempt in 1 2 3; do
-                  if git pull --rebase origin main && git push origin HEAD:main; then
-                    echo "Watchdog state persisted"
-                    break
-                  fi
-                  echo "State push attempt $attempt failed"
-                  git rebase --abort 2>/dev/null || true
-                  sleep $((attempt * 3))
-                done
-              fi
-            else
-              echo "Watchdog pass failed; retrying in 60 seconds"
+            # Persist successful notifications even if an unrelated sensor failed.
+            if ! git diff --quiet -- .watchdog_state.json; then
+              git add .watchdog_state.json
+              git commit -m "Update watchdog state"
+            fi
+            # Retry an unpushed state commit even if there was no new transition.
+            if [ "$(git rev-list --count origin/main..HEAD)" -gt 0 ]; then
+              for attempt in 1 2 3; do
+                if git pull --rebase origin main && git push origin HEAD:main; then
+                  echo "Watchdog state persisted"
+                  break
+                fi
+                echo "State push attempt $attempt failed"
+                git rebase --abort 2>/dev/null || true
+                sleep $((attempt * 3))
+              done
             fi
 
             sleep 60
           done
 
           echo "Long-lived watchdog window completed cleanly."
+      - name: Queue next watchdog
+        # workflow_dispatch is an allowed GITHUB_TOKEN-triggered event.
+        # Concurrency keeps this successor pending until the current job exits.
+        if: ${{ success() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in 1 2 3; do
+            if gh workflow run telegram-watchdog.yml --repo "${GITHUB_REPOSITORY}" --ref main; then
+              echo "Successor dispatched"
+              exit 0
+            fi
+            sleep $((attempt * 5))
+          done
+          echo "::warning::Successor dispatch failed; scheduled backup remains enabled."
