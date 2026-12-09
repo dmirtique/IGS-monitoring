@@ -15,11 +15,12 @@ permissions:
   contents: write
   actions: write
 
-# Only one watchdog may run at a time. Do not cancel active runs on scheduled triggers.
-# Queued successors refresh the latest code and state before starting.
+# Only one watchdog may run at a time. Scheduled checks never interrupt it.
+# A deliberate code update supersedes the old runner so fixes deploy promptly.
+# Each successor refreshes the latest persisted state before checking devices.
 concurrency:
   group: telegram-station-watchdog-continuous
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   check:
