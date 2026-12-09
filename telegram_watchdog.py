@@ -13,7 +13,9 @@ CHAT_ID = "-1004425577425"
 OFFLINE_AFTER_MS = 5 * 60 * 1000
 ONLINE_CONFIRM_MS = 5 * 60 * 1000
 RECOVERY_FRESH_MS = 90 * 1000
-S2DW_ONLINE_MS = OFFLINE_AFTER_MS
+S2DW_ONLINE_MS = OFFLINE_AFTER_MS  # offline threshold
+S2DW_RECOVERY_MS = 60 * 1000
+S2DW_RECOVERY_OBSERVATIONS = 2
 S2DW_FUTURE_MS = 5 * 1000
 S2DW_MAX_ID = 20
 MAX_CHECK_GAP_MS = 130 * 1000
@@ -171,8 +173,9 @@ def has_five_minute_sample_coverage(config, data_ms):
     return all(b - a <= 3 for a, b in zip(valid_seconds, valid_seconds[1:]))
 
 
-def recovery_check(pending, *, now_ms, data_ms, updated_ms):
-    """Five minutes of fresh, advancing data checked about once per minute."""
+def recovery_check(pending, *, now_ms, data_ms, updated_ms,
+                   confirm_ms=ONLINE_CONFIRM_MS, min_observations=5):
+    """Confirm fresh, advancing data over the configured observation window."""
     checkpoint = {
         "start_ms": now_ms,
         "checked_ms": now_ms,
@@ -197,8 +200,8 @@ def recovery_check(pending, *, now_ms, data_ms, updated_ms):
     pending["last_update_ms"] = updated_ms
     pending["observations"] = int(pending.get("observations", 1)) + 1
     confirmed = (
-        now_ms - int(pending["start_ms"]) >= ONLINE_CONFIRM_MS
-        and pending["observations"] >= 5
+        now_ms - int(pending["start_ms"]) >= confirm_ms
+        and pending["observations"] >= min_observations
     )
     return pending, confirmed
 
@@ -272,7 +275,7 @@ def fetch_s2dw_status(config):
 
 
 def check_s2dw_stations(token, previous, current, recovery):
-    """Independent five-minute debounce for all S2DW IDs; unused IDs stay silent."""
+    """One-minute online confirmation, five-minute offline grace; unused IDs stay silent."""
     had_error = False
     with ThreadPoolExecutor(max_workers=10) as executor:
         pending = {
@@ -315,30 +318,30 @@ def check_s2dw_stations(token, previous, current, recovery):
 
                 checkpoint, verified = recovery_check(
                     recovery.get(key), now_ms=now_ms,
-                    data_ms=data_ms, updated_ms=updated_ms
+                    data_ms=data_ms, updated_ms=updated_ms,
+                    confirm_ms=S2DW_RECOVERY_MS,
+                    min_observations=S2DW_RECOVERY_OBSERVATIONS,
                 )
                 recovery[key] = checkpoint
                 elapsed = now_ms - checkpoint["start_ms"]
                 if not verified:
-                    print(f"{label}: recovery {elapsed / 60000:.1f}/5.0 min; no alert yet")
+                    print(f"{label}: recovery {elapsed / 60000:.1f}/1.0 min; no alert yet")
                     continue
 
-                if not has_five_minute_sample_coverage(config, data_ms):
-                    recovery.pop(key, None)
-                    print(f"{label}: incomplete five-minute sample history; recovery reset")
-                    continue
+                # Two fresh, advancing status observations over >=60 seconds
+                # are enough for S2DW. Do not require a five-minute points history.
 
                 send_telegram(
                     token,
                     f"🟢 {label} онлайн\n"
-                    f"Передача даних стабільна щонайменше 5 хвилин.\n"
+                    f"Передача даних відновлена: підтверджено щонайменше 1 хвилину.\n"
                     f"Нові дані: {fmt_time(data_ms)}\n"
                     f"Виявлено: {fmt_time(now_ms)}\n"
                     f"Затримка даних: {max(0, now_ms - data_ms) / 1000:.1f} с"
                 )
                 current[key] = "online"
                 recovery.pop(key, None)
-                print(f"{label}: notified online after verified 5 minutes")
+                print(f"{label}: notified online after verified 1 minute")
             except Exception as exc:
                 # Network/API errors are not proof of a sensor outage or recovery.
                 recovery.pop(key, None)
