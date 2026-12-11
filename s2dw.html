@@ -15,9 +15,9 @@
 </head>
 <body><div class="wrap">
 <div class="top"><div><h1>Онлайн-моніторинг S2DW</h1><div class="meta" id="meta">Підключення до Firebase…</div></div>
-<div class="controls"><label class="control station-control">Акселерометр: <select id="stationSelect" aria-label="Вибір онлайн-акселерометра" disabled><option value="">Пошук станцій…</option></select></label><label class="control">Інтервал: <select id="window"><option value="10">10 секунд</option><option value="60" selected>1 хвилина</option><option value="300">5 хвилин</option></select></label><label class="control"><input type="checkbox" id="pause"> Пауза</label><div class="badge"><span class="dot" id="dot"></span><span id="statusText">Очікування даних…</span></div></div></div>
+<div class="controls"><label class="control station-control">Акселерометр: <select id="stationSelect" aria-label="Вибір онлайн-акселерометра" disabled><option value="">Пошук станцій…</option></select></label><label class="control">Фільтр: <select id="signalMode" aria-label="Режим відображення"><option value="bw" selected>Butterworth 1,3–35 Гц</option><option value="raw">RAW — сирі точки</option><option value="gentle">Wiener Gentle (експ.)</option><option value="medium">Wiener Medium (експ.)</option><option value="strong">Wiener Strong (експ.)</option></select></label><label class="control"><input type="checkbox" id="envelope" checked> Min–Max</label><label class="control">Інтервал: <select id="window"><option value="10">10 секунд</option><option value="60" selected>1 хвилина</option><option value="300">5 хвилин</option></select></label><label class="control"><input type="checkbox" id="pause"> Пауза</label><div class="badge"><span class="dot" id="dot"></span><span id="statusText">Очікування даних…</span></div></div></div>
 <section class="summary"><div class="summary-item"><div class="label">Час оновлення (ПК)</div><div class="value" id="stationTime">—</div></div><div class="summary-item"><div class="label">Частота дискретизації</div><div class="value" id="sampleRate">—</div></div><div class="summary-item"><div class="label">Останнє оновлення</div><div class="value" id="age">—</div></div></section>
-<main class="stack" id="stack"></main>
+<div id="modeNote" class="meta" style="margin:0 0 12px;line-height:1.5"></div><main class="stack" id="stack"></main>
 <div class="footer" id="footer">На сайт надходить 1 пакет/с; повний потік зберігається локально.</div>
 </div>
 <script>
@@ -84,6 +84,89 @@ for(const n of CHANNELS){stack.insertAdjacentHTML("beforeend",`<section class="c
 function sci(v){if(!Number.isFinite(v))return"—";if(v===0)return"0";return Math.abs(v)>=1e-3&&Math.abs(v)<1e3?v.toLocaleString("uk-UA",{maximumSignificantDigits:5}):v.toExponential(3)}
 function detail(v){return`${sci(v)} м/с² · ${sci(v/G)} g`}
 function timeText(ms,full=false){if(!Number.isFinite(ms))return"—";return new Date(ms).toLocaleTimeString("uk-UA",{hour:"2-digit",minute:"2-digit",second:"2-digit",fractionalSecondDigits:full?3:undefined})}
+
+const modeSelect=document.getElementById("signalMode");
+const envelopeSelect=document.getElementById("envelope");
+const FREQ=[0,1,2,4,6,8,10,12,15,20,25,30,35,40,45,50];
+// Reference PSD: S2DW 02, quiet record 2026-12-08, first 10 min, same causal
+// bandpass and 100 selected points/s. Units (m/s²)^2/Hz. Not device-specific.
+const PSD=[
+[6.94587e-9,1.26519e-7,5.44933e-7,5.80095e-7,5.36112e-7,5.36417e-7,5.28854e-7,5.51211e-7,5.48348e-7,5.53954e-7,5.45716e-7,4.38636e-7,2.65133e-7,1.585e-7,7.38408e-8,3.14906e-8],
+[7.25603e-9,1.33719e-7,5.95959e-7,6.05955e-7,5.95814e-7,6.314e-7,5.9225e-7,5.87525e-7,6.05413e-7,5.79864e-7,5.42332e-7,5.05378e-7,3.14165e-7,1.67841e-7,8.13792e-8,3.34246e-8],
+[6.11472e-9,1.05115e-7,4.80565e-7,4.92732e-7,4.86733e-7,5.11614e-7,4.72705e-7,4.77007e-7,4.7229e-7,4.71985e-7,4.13143e-7,3.62423e-7,2.36795e-7,1.29247e-7,6.72896e-8,2.85346e-8]];
+const WPAR={gentle:[.5,.2,3],medium:[1,.1,3],strong:[1.8,.02,5]};
+const NFFT=256,HOP=64,FS=100;
+const WIN=Float64Array.from({length:NFFT},(_,i)=>.5-.5*Math.cos(2*Math.PI*i/NFFT));
+const WINPOWER=WIN.reduce((s,w)=>s+w*w,0);
+function noisePSD(axis,hz){
+ let j=1;while(j<FREQ.length-1&&FREQ[j]<hz)j++;
+ let a=FREQ[j-1],b=FREQ[j];return PSD[axis][j-1]+(PSD[axis][j]-PSD[axis][j-1])*(hz-a)/(b-a);
+}
+function fft(re,im,inverse=false){
+ const n=re.length;
+ for(let i=1,j=0;i<n;i++){let bit=n>>1;for(;j&bit;bit>>=1)j^=bit;j^=bit;if(i<j){[re[i],re[j]]=[re[j],re[i]];[im[i],im[j]]=[im[j],im[i]]}}
+ for(let len=2;len<=n;len*=2){const ang=(inverse?2:-2)*Math.PI/len;
+  for(let i=0;i<n;i+=len)for(let k=0;k<len/2;k++){
+   const c=Math.cos(ang*k),s=Math.sin(ang*k),a=i+k,b=a+len/2;
+   const x=re[b]*c-im[b]*s,y=re[b]*s+im[b]*c;
+   re[b]=re[a]-x;im[b]=im[a]-y;re[a]+=x;im[a]+=y;
+  }
+ }
+ if(inverse)for(let i=0;i<n;i++){re[i]/=n;im[i]/=n}
+}
+function wienerRun(points,axis,mode){
+ const n=points.length;if(n<NFFT)return points.map(p=>({x:p.x,y:null}));
+ const [alpha,floor,smooth]=WPAR[mode];
+ const pad=NFFT/2,frameCount=Math.ceil((n+pad)/HOP)+1;
+ const frames=[];
+ for(let b=0;b<frameCount;b++){
+  const re=new Float64Array(NFFT),im=new Float64Array(NFFT),power=new Float64Array(NFFT/2+1);
+  for(let k=0;k<NFFT;k++){const j=b*HOP+k-pad;re[k]=(j>=0&&j<n?points[j].y:0)*WIN[k]}
+  fft(re,im);for(let k=0;k<=NFFT/2;k++)power[k]=(re[k]*re[k]+im[k]*im[k])/(FS*WINPOWER)*(k===0||k===NFFT/2?1:2);
+  frames.push({re,im,power});
+ }
+ const out=new Float64Array(n),norm=new Float64Array(n),half=(smooth-1)/2;
+ for(let b=0;b<frames.length;b++){
+  const {re,im}=frames[b];
+  for(let k=0;k<=NFFT/2;k++){
+   let sum=0,count=0;
+   for(let t=-half;t<=half;t++)for(let u=-1;u<=1;u++){
+    sum+=frames[Math.max(0,Math.min(frames.length-1,b+t))].power[Math.max(0,Math.min(NFFT/2,k+u))];count++;
+   }
+   const gain=Math.max(floor,Math.min(1,1-alpha*noisePSD(axis,k*FS/NFFT)/Math.max(sum/count,1e-30)));
+   re[k]*=gain;im[k]*=gain;if(k>0&&k<NFFT/2){re[NFFT-k]*=gain;im[NFFT-k]*=gain}
+  }
+  fft(re,im,true);
+  for(let k=0;k<NFFT;k++){const j=b*HOP+k-pad;if(j>=0&&j<n){out[j]+=re[k]*WIN[k];norm[j]+=WIN[k]*WIN[k]}}
+ }
+ return points.map((p,j)=>({x:p.x,y:norm[j]>1e-12?out[j]/norm[j]:null}));
+}
+function wienerDisplay(points,axis,mode){
+ const out=[];let run=[];
+ const flush=()=>{if(run.length){for(const p of wienerRun(run,axis,mode))out.push(p);run=[]}};
+ for(const p of points){
+  if(!Number.isFinite(p.y)){flush();out.push({x:p.x,y:null});continue}
+  const last=run.at(-1);if(last&&(p.x-last.x>25||p.x<=last.x)){flush();out.push({x:(last.x+p.x)/2,y:null})}
+  run.push(p);
+ }
+ flush();return out;
+}
+function rawPreview(records,c,bucketMs){
+ const raw=[];let available=0;
+ for(const r of records){
+  const offsets=r[20],t0=Number(r[0]);
+  if(!Array.isArray(offsets)||typeof r[24]!=="string"){appendWithGap(raw,{x:t0,y:null},100);continue}
+  try{
+   const b=atob(r[24]);if(b.length!==offsets.length*6)throw Error("raw length");
+   for(let j=0;j<offsets.length;j++){
+    const k=j*6+c*2;let v=b.charCodeAt(k)+(b.charCodeAt(k+1)<<8);if(v>=32768)v-=65536;
+    const x=t0+Number(offsets[j]);if(Number.isFinite(x))appendWithGap(raw,{x,y:v*.000061*G},25);
+   }available++;
+  }catch(_){appendWithGap(raw,{x:t0,y:null},100)}
+ }
+ return {raw,available};
+}
+
 const charts={};
 for(const n of CHANNELS){
 charts[n]=new Chart(document.getElementById(n),{type:"line",data:{datasets:[
@@ -124,6 +207,11 @@ const bucketMs=Math.max(1,Number(status.bucket_seconds||1)*1000);
 const newest=records.length?Number(records.at(-1)[0])+bucketMs:Date.now();
 const win=Number(document.getElementById("window").value),cut=newest-win*1000;
 const visible=records.filter(r=>Number(r[0])+bucketMs>=cut);
+const mode=modeSelect.value,showEnvelope=mode==="bw"&&envelopeSelect.checked;
+envelopeSelect.disabled=mode!=="bw";
+const rawAvailable=visible.some(r=>typeof r[24]==="string");
+const notes={bw:"Butterworth: 1,3–35 Гц; статистика за повними пакетами.",raw:rawAvailable?"RAW: до 100 справжніх сирих точок/с, включно зі статичною складовою g. Не повний HDF5.":"RAW недоступний: потрібен реєстратор V4.3. Старі пакети не містять сирих точок.",gentle:"Wiener Gentle",medium:"Wiener Medium",strong:"Wiener Strong"};
+document.getElementById("modeNote").textContent=notes[mode]+(WPAR[mode]?" — експериментальна візуалізація 100 точок/с, профіль фону №02. Амплітуди можуть зменшуватися; статистика нижче залишається Butterworth за повним пакетом.":mode==="raw"?" Статистика нижче залишається Butterworth за повним пакетом.":"");
 for(let c=0;c<3;c++){
 const n=CHANNELS[c],base=2+c*6,lower=[],upper=[],signal=[];
 let min=Infinity,max=-Infinity,peak=null,latest=NaN,sumSq=0,count=0,displayPoints=0;
@@ -138,14 +226,15 @@ const p1={x:t0+Number(r[base]),y:minValue},p2={x:t0+Number(r[base+2]),y:maxValue
 if(!peak||Math.abs(p1.y)>Math.abs(peak.y))peak=p1;if(!peak||Math.abs(p2.y)>Math.abs(peak.y))peak=p2;
 latest=lastValue;sumSq+=rmsValue*rmsValue*samples;count+=samples;displayPoints+=offsets&&sampled&&offsets.length===sampled.length?offsets.length:1;
 }
-charts[n].data.datasets[0].data=lower;charts[n].data.datasets[1].data=upper;charts[n].data.datasets[2].data=signal;charts[n].options.scales.x.min=cut;charts[n].options.scales.x.max=newest+bucketMs;charts[n].update("none");
+const shown=mode==="raw"?rawPreview(visible,c,bucketMs).raw:WPAR[mode]?wienerDisplay(signal,c,mode):signal;
+charts[n].data.datasets[0].data=showEnvelope?lower:[];charts[n].data.datasets[1].data=showEnvelope?upper:[];charts[n].data.datasets[2].data=shown;charts[n].options.scales.x.min=cut;charts[n].options.scales.x.max=newest+bucketMs;charts[n].update("none");
 const rms=count?Math.sqrt(sumSq/count):NaN;
 document.getElementById("stats-"+n).innerHTML=[
-statBox("Поточне",detail(latest)),
-statBox("Макс. |значення|",peak?detail(Math.abs(peak.y)):"—",peak?timeText(peak.x,true):""),
-statBox("RMS",detail(rms)),
-statBox("Мінімум",Number.isFinite(min)?detail(min):"—"),
-statBox("Максимум",Number.isFinite(max)?detail(max):"—"),
+statBox("Поточне (BW)",detail(latest)),
+statBox("Макс. |значення| (BW)",peak?detail(Math.abs(peak.y)):"—",peak?timeText(peak.x,true):""),
+statBox("RMS (BW)",detail(rms)),
+statBox("Мінімум (BW)",Number.isFinite(min)?detail(min):"—"),
+statBox("Максимум (BW)",Number.isFinite(max)?detail(max):"—"),
 statBox("Пакетів / точок",`${visible.length} / ${displayPoints}`,`Очікується близько ${Math.round(win*1000/bucketMs)} пакетів; розриви не з’єднуються`)
 ].join("");
 }
@@ -169,6 +258,8 @@ document.getElementById("age").textContent=uploadAge===null?"—":`${Math.max(0,
 document.getElementById("footer").textContent=selectedId?`На сайт: 1 пакет/с, до ${Number(status.live_points_per_bucket||100)} реальних точок/с. Повний потік зберігається локально.`:"Графіки з’являться автоматично після надходження свіжих даних." ;
 }
 document.getElementById("window").addEventListener("change",()=>{dirty=true});
+modeSelect.addEventListener("change",()=>{dirty=true;render()});
+envelopeSelect.addEventListener("change",()=>{dirty=true;render()});
 document.getElementById("pause").addEventListener("change",e=>{paused=e.target.checked;if(paused)closeStreams();else connect()});
 stationSelect.addEventListener("change",e=>chooseStation(e.target.value));
 document.addEventListener("visibilitychange",()=>{if(document.hidden)closeStreams();else{discoverStations();if(!paused)connect()}});
