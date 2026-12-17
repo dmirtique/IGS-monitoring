@@ -15,7 +15,7 @@
 </head>
 <body><div class="wrap">
 <div class="top"><div><h1>Онлайн-моніторинг S2DW</h1><div class="meta" id="meta">Підключення до Firebase…</div></div>
-<div class="controls"><label class="control station-control">Акселерометр: <select id="stationSelect" aria-label="Вибір онлайн-акселерометра" disabled><option value="">Пошук станцій…</option></select></label><label class="control">Фільтр: <select id="signalMode" aria-label="Режим відображення"><option value="bw" selected>Butterworth 1,3–35 Гц</option><option value="raw">RAW — сирі точки</option><option value="gentle">Wiener Gentle (експ.)</option><option value="medium">Wiener Medium (експ.)</option><option value="strong">Wiener Strong (експ.)</option></select></label><label class="control"><input type="checkbox" id="envelope" checked> Min–Max</label><label class="control">Інтервал: <select id="window"><option value="10">10 секунд</option><option value="60" selected>1 хвилина</option><option value="300">5 хвилин</option></select></label><label class="control"><input type="checkbox" id="pause"> Пауза</label><div class="badge"><span class="dot" id="dot"></span><span id="statusText">Очікування даних…</span></div></div></div>
+<div class="controls"><label class="control station-control">Акселерометр: <select id="stationSelect" aria-label="Вибір онлайн-акселерометра" disabled><option value="">Пошук станцій…</option></select></label><label class="control">Одиниці: <select id="unitSelect" aria-label="Одиниці виміру прискорення"><option value="ms2" selected>м/с²</option><option value="g">g</option></select></label><label class="control">Інтервал: <select id="window"><option value="10">10 секунд</option><option value="60" selected>1 хвилина</option><option value="300">5 хвилин</option></select></label><label class="control"><input type="checkbox" id="pause"> Пауза</label><div class="badge"><span class="dot" id="dot"></span><span id="statusText">Очікування даних…</span></div></div></div>
 <section class="summary"><div class="summary-item"><div class="label">Час оновлення (ПК)</div><div class="value" id="stationTime">—</div></div><div class="summary-item"><div class="label">Частота дискретизації</div><div class="value" id="sampleRate">—</div></div><div class="summary-item"><div class="label">Останнє оновлення</div><div class="value" id="age">—</div></div></section>
 <div id="modeNote" class="meta" style="margin:0 0 12px;line-height:1.5"></div><main class="stack" id="stack"></main>
 <div class="footer" id="footer">На сайт надходить 1 пакет/с; повний потік зберігається локально.</div>
@@ -80,13 +80,15 @@ const CHANNELS=["X","Y","Z"], G=9.80665;
 const pointsBySlot=new Map();
 let status={},pointSource=null,statusSource=null,dirty=true,paused=false;
 const stack=document.getElementById("stack");
-for(const n of CHANNELS){stack.insertAdjacentHTML("beforeend",`<section class="card"><div class="head"><div class="title"><h2>${n}</h2><div class="unit">Прискорення, м/с²</div></div><div class="stats" id="stats-${n}"></div></div><div class="chart-box"><canvas id="${n}"></canvas></div></section>`)}
+for(const n of CHANNELS){stack.insertAdjacentHTML("beforeend",`<section class="card"><div class="head"><div class="title"><h2>${n}</h2><div class="unit" id="unit-${n}">Прискорення, м/с²</div></div><div class="stats" id="stats-${n}"></div></div><div class="chart-box"><canvas id="${n}"></canvas></div></section>`)}
 function sci(v){if(!Number.isFinite(v))return"—";if(v===0)return"0";return Math.abs(v)>=1e-3&&Math.abs(v)<1e3?v.toLocaleString("uk-UA",{maximumSignificantDigits:5}):v.toExponential(3)}
-function detail(v){return`${sci(v)} м/с² · ${sci(v/G)} g`}
+const unitSelect=document.getElementById("unitSelect");
+try{const saved=localStorage.getItem("igs-s2dw-unit");if(saved==="g"||saved==="ms2")unitSelect.value=saved}catch(_){}
+function unitName(){return unitSelect.value==="g"?"g":"м/с²"}
+function unitValue(v){return unitSelect.value==="g"?v/G:v}
+function detail(v){return Number.isFinite(v)?`${sci(v)} ${unitName()}`:"—"}
 function timeText(ms,full=false){if(!Number.isFinite(ms))return"—";return new Date(ms).toLocaleTimeString("uk-UA",{hour:"2-digit",minute:"2-digit",second:"2-digit",fractionalSecondDigits:full?3:undefined})}
 
-const modeSelect=document.getElementById("signalMode");
-const envelopeSelect=document.getElementById("envelope");
 const FREQ=[0,1,2,4,6,8,10,12,15,20,25,30,35,40,45,50];
 // Reference PSD: S2DW 02, quiet record 2026-12-08, first 10 min, same causal
 // bandpass and 100 selected points/s. Units (m/s²)^2/Hz. Not device-specific.
@@ -94,7 +96,7 @@ const PSD=[
 [6.94587e-9,1.26519e-7,5.44933e-7,5.80095e-7,5.36112e-7,5.36417e-7,5.28854e-7,5.51211e-7,5.48348e-7,5.53954e-7,5.45716e-7,4.38636e-7,2.65133e-7,1.585e-7,7.38408e-8,3.14906e-8],
 [7.25603e-9,1.33719e-7,5.95959e-7,6.05955e-7,5.95814e-7,6.314e-7,5.9225e-7,5.87525e-7,6.05413e-7,5.79864e-7,5.42332e-7,5.05378e-7,3.14165e-7,1.67841e-7,8.13792e-8,3.34246e-8],
 [6.11472e-9,1.05115e-7,4.80565e-7,4.92732e-7,4.86733e-7,5.11614e-7,4.72705e-7,4.77007e-7,4.7229e-7,4.71985e-7,4.13143e-7,3.62423e-7,2.36795e-7,1.29247e-7,6.72896e-8,2.85346e-8]];
-const WPAR={gentle:[.5,.2,3],medium:[1,.1,3],strong:[1.8,.02,5]};
+const STRONG=[1.8,.02,5];
 const NFFT=256,HOP=64,FS=100;
 const WIN=Float64Array.from({length:NFFT},(_,i)=>.5-.5*Math.cos(2*Math.PI*i/NFFT));
 const WINPOWER=WIN.reduce((s,w)=>s+w*w,0);
@@ -114,9 +116,9 @@ function fft(re,im,inverse=false){
  }
  if(inverse)for(let i=0;i<n;i++){re[i]/=n;im[i]/=n}
 }
-function wienerRun(points,axis,mode){
+function wienerRun(points,axis){
  const n=points.length;if(n<NFFT)return points.map(p=>({x:p.x,y:null}));
- const [alpha,floor,smooth]=WPAR[mode];
+ const [alpha,floor,smooth]=STRONG;
  const pad=NFFT/2,frameCount=Math.ceil((n+pad)/HOP)+1;
  const frames=[];
  for(let b=0;b<frameCount;b++){
@@ -141,9 +143,9 @@ function wienerRun(points,axis,mode){
  }
  return points.map((p,j)=>({x:p.x,y:norm[j]>1e-12?out[j]/norm[j]:null}));
 }
-function wienerDisplay(points,axis,mode){
+function wienerDisplay(points,axis){
  const out=[];let run=[];
- const flush=()=>{if(run.length){for(const p of wienerRun(run,axis,mode))out.push(p);run=[]}};
+ const flush=()=>{if(run.length){for(const p of wienerRun(run,axis))out.push(p);run=[]}};
  for(const p of points){
   if(!Number.isFinite(p.y)){flush();out.push({x:p.x,y:null});continue}
   const last=run.at(-1);if(last&&(p.x-last.x>25||p.x<=last.x)){flush();out.push({x:(last.x+p.x)/2,y:null})}
@@ -151,29 +153,53 @@ function wienerDisplay(points,axis,mode){
  }
  flush();return out;
 }
-function rawPreview(records,c,bucketMs){
- const raw=[];let available=0;
- for(const r of records){
-  const offsets=r[20],t0=Number(r[0]);
-  if(!Array.isArray(offsets)||typeof r[24]!=="string"){appendWithGap(raw,{x:t0,y:null},100);continue}
-  try{
-   const b=atob(r[24]);if(b.length!==offsets.length*6)throw Error("raw length");
-   for(let j=0;j<offsets.length;j++){
-    const k=j*6+c*2;let v=b.charCodeAt(k)+(b.charCodeAt(k+1)<<8);if(v>=32768)v-=65536;
-    const x=t0+Number(offsets[j]);if(Number.isFinite(x))appendWithGap(raw,{x,y:v*.000061*G},25);
-   }available++;
-  }catch(_){appendWithGap(raw,{x:t0,y:null},100)}
+// Draw thresholds directly on canvas after the y scale is computed.
+// They are deliberately not datasets or annotations that influence the scale.
+const THRESHOLDS=[{g:.0005,color:"#eab308",label:"Жовта"},{g:.001,color:"#ff596d",label:"Червона"}];
+function visibleThresholds(min,max){
+ const result=[];
+ for(const t of THRESHOLDS){
+  const abs=unitValue(t.g*G);
+  for(const sign of [-1,1]){
+   const value=sign*abs;
+   if(value>=min&&value<=max)result.push({value,color:t.color});
+  }
  }
- return {raw,available};
+ return result;
 }
+const thresholdLines={
+ id:"igsNaturalThresholds",
+ beforeDatasetsDraw(chart){
+  const area=chart.chartArea,y=chart.scales.y,ctx=chart.ctx;
+  if(!area||!y||!Number.isFinite(y.min)||!Number.isFinite(y.max)||!chart.data.datasets[0].data.some(p=>Number.isFinite(p.y)))return;
+  ctx.save();
+  ctx.beginPath();ctx.rect(area.left,area.top,area.right-area.left,area.bottom-area.top);ctx.clip();
+  ctx.setLineDash([7,5]);ctx.lineWidth=1.5;
+  for(const t of visibleThresholds(y.min,y.max)){
+   const py=y.getPixelForValue(t.value);
+   if(!Number.isFinite(py))continue;
+   ctx.strokeStyle=t.color;ctx.beginPath();ctx.moveTo(area.left,py);ctx.lineTo(area.right,py);ctx.stroke();
+  }
+  ctx.restore();
+ }
+};
 
 const charts={};
 for(const n of CHANNELS){
-charts[n]=new Chart(document.getElementById(n),{type:"line",data:{datasets:[
-{label:"Мінімум",data:[],borderColor:"rgba(77,178,255,0)",backgroundColor:"rgba(77,178,255,.14)",borderWidth:0,pointRadius:0,tension:0,fill:false},
-{label:"Діапазон min–max",data:[],borderColor:"rgba(77,178,255,0)",backgroundColor:"rgba(77,178,255,.14)",borderWidth:0,pointRadius:0,tension:0,fill:"-1"},
-{label:"Сигнал",data:[],borderColor:"#4db2ff",backgroundColor:"rgba(77,178,255,0)",borderWidth:1.1,pointRadius:0,pointHitRadius:7,tension:0,spanGaps:false}
-]},options:{responsive:true,maintainAspectRatio:false,animation:false,parsing:false,normalized:false,interaction:{mode:"nearest",intersect:false,axis:"x"},plugins:{legend:{display:false},decimation:{enabled:false},tooltip:{displayColors:false,filter:i=>i.datasetIndex===2,callbacks:{title:x=>x.length?timeText(x[0].parsed.x,true):"",label:c=>detail(c.parsed.y)}}},scales:{x:{type:"linear",ticks:{maxTicksLimit:9,color:"#94a7c5",callback:v=>timeText(Number(v))},grid:{color:"rgba(147,169,204,.14)"},title:{display:true,text:"Час",color:"#94a7c5"}},y:{grace:"8%",ticks:{color:"#94a7c5",callback:v=>sci(Number(v))},grid:{color:"rgba(147,169,204,.14)"},title:{display:true,text:"м/с²",color:"#94a7c5"}}}}})
+ charts[n]=new Chart(document.getElementById(n),{
+  type:"line",
+  plugins:[thresholdLines],
+  data:{datasets:[{label:"Wiener Strong",data:[],borderColor:"#4db2ff",backgroundColor:"rgba(77,178,255,0)",borderWidth:1.1,pointRadius:0,pointHitRadius:7,tension:0,spanGaps:false}]},
+  options:{
+   responsive:true,maintainAspectRatio:false,animation:false,parsing:false,normalized:false,
+   interaction:{mode:"nearest",intersect:false,axis:"x"},
+   plugins:{legend:{display:false},decimation:{enabled:false},tooltip:{displayColors:false,callbacks:{title:x=>x.length?timeText(x[0].parsed.x,true):"",label:c=>detail(c.parsed.y)}}},
+   scales:{
+    x:{type:"linear",ticks:{maxTicksLimit:9,color:"#94a7c5",callback:v=>timeText(Number(v))},grid:{color:"rgba(147,169,204,.14)"},title:{display:true,text:"Час",color:"#94a7c5"}},
+    y:{grace:"8%",ticks:{color:"#94a7c5",callback:v=>sci(Number(v))},grid:{color:"rgba(147,169,204,.14)"},title:{display:true,text:unitName(),color:"#94a7c5"}}
+   }
+  }
+ });
 }
 function validRecord(r){return Array.isArray(r)&&r.length>=24&&Number.isFinite(Number(r[0]))}
 function applyPointEvent(ev){const p=JSON.parse(ev.data),path=p.path,data=p.data;if(path==="/"){pointsBySlot.clear();if(data)for(const[k,v]of Object.entries(data))if(validRecord(v))pointsBySlot.set(k,v)}else{const k=path.replace(/^\//,"");if(data===null)pointsBySlot.delete(k);else if(validRecord(data))pointsBySlot.set(k,data)}dirty=true}
@@ -207,36 +233,50 @@ const bucketMs=Math.max(1,Number(status.bucket_seconds||1)*1000);
 const newest=records.length?Number(records.at(-1)[0])+bucketMs:Date.now();
 const win=Number(document.getElementById("window").value),cut=newest-win*1000;
 const visible=records.filter(r=>Number(r[0])+bucketMs>=cut);
-const mode=modeSelect.value,showEnvelope=mode==="bw"&&envelopeSelect.checked;
-envelopeSelect.disabled=mode!=="bw";
-const rawAvailable=visible.some(r=>typeof r[24]==="string");
-const notes={bw:"Butterworth: 1,3–35 Гц; статистика за повними пакетами.",raw:rawAvailable?"RAW: до 100 справжніх сирих точок/с, включно зі статичною складовою g. Не повний HDF5.":"RAW недоступний: потрібен реєстратор V4.3. Старі пакети не містять сирих точок.",gentle:"Wiener Gentle",medium:"Wiener Medium",strong:"Wiener Strong"};
-document.getElementById("modeNote").textContent=notes[mode]+(WPAR[mode]?" — експериментальна візуалізація 100 точок/с, профіль фону №02. Амплітуди можуть зменшуватися; статистика нижче залишається Butterworth за повним пакетом.":mode==="raw"?" Статистика нижче залишається Butterworth за повним пакетом.":"");
+const unit=unitName();
+document.getElementById("modeNote").innerHTML=
+ "Wiener Strong (експ.) · до 100 точок/с · профіль фону №02 · амплітуди можуть зменшуватися. "+
+ THRESHOLDS.map(t=>`<span style="color:${t.color}">${t.label}: ±${sci(unitValue(t.g*G))} ${unit}</span>`).join(" · ")+
+ " · Межі експериментальні; показуються лише в поточному масштабі.";
 for(let c=0;c<3;c++){
-const n=CHANNELS[c],base=2+c*6,lower=[],upper=[],signal=[];
-let min=Infinity,max=-Infinity,peak=null,latest=NaN,sumSq=0,count=0,displayPoints=0;
-for(const r of visible){
-const t0=Number(r[0]),center=t0+bucketMs/2;
-const minValue=Number(r[base+1]),maxValue=Number(r[base+3]),lastValue=Number(r[base+4]),rmsValue=Number(r[base+5]),samples=Number(r[1]);
-appendWithGap(lower,{x:center,y:minValue},bucketMs*1.5);appendWithGap(upper,{x:center,y:maxValue},bucketMs*1.5);
-const offsets=Array.isArray(r[20])?r[20]:null,sampled=Array.isArray(r[21+c])?r[21+c]:null;
-if(offsets&&sampled&&offsets.length===sampled.length&&offsets.length){for(let j=0;j<offsets.length;j++){const x=t0+Number(offsets[j]),y=Number(sampled[j]);if(Number.isFinite(x)&&Number.isFinite(y))appendWithGap(signal,{x,y},100)}}else appendWithGap(signal,{x:t0+bucketMs,y:lastValue},100);
-if(minValue<min)min=minValue;if(maxValue>max)max=maxValue;
-const p1={x:t0+Number(r[base]),y:minValue},p2={x:t0+Number(r[base+2]),y:maxValue};
-if(!peak||Math.abs(p1.y)>Math.abs(peak.y))peak=p1;if(!peak||Math.abs(p2.y)>Math.abs(peak.y))peak=p2;
-latest=lastValue;sumSq+=rmsValue*rmsValue*samples;count+=samples;displayPoints+=offsets&&sampled&&offsets.length===sampled.length?offsets.length:1;
-}
-const shown=mode==="raw"?rawPreview(visible,c,bucketMs).raw:WPAR[mode]?wienerDisplay(signal,c,mode):signal;
-charts[n].data.datasets[0].data=showEnvelope?lower:[];charts[n].data.datasets[1].data=showEnvelope?upper:[];charts[n].data.datasets[2].data=shown;charts[n].options.scales.x.min=cut;charts[n].options.scales.x.max=newest+bucketMs;charts[n].update("none");
-const rms=count?Math.sqrt(sumSq/count):NaN;
-document.getElementById("stats-"+n).innerHTML=[
-statBox("Поточне (BW)",detail(latest)),
-statBox("Макс. |значення| (BW)",peak?detail(Math.abs(peak.y)):"—",peak?timeText(peak.x,true):""),
-statBox("RMS (BW)",detail(rms)),
-statBox("Мінімум (BW)",Number.isFinite(min)?detail(min):"—"),
-statBox("Максимум (BW)",Number.isFinite(max)?detail(max):"—"),
-statBox("Пакетів / точок",`${visible.length} / ${displayPoints}`,`Очікується близько ${Math.round(win*1000/bucketMs)} пакетів; розриви не з’єднуються`)
-].join("");
+ const n=CHANNELS[c],signal=[];
+ for(const r of visible){
+  const t0=Number(r[0]);
+  const offsets=Array.isArray(r[20])?r[20]:null,sampled=Array.isArray(r[21+c])?r[21+c]:null;
+  if(offsets&&sampled&&offsets.length===sampled.length&&offsets.length){
+   for(let j=0;j<offsets.length;j++){
+    const x=t0+Number(offsets[j]),y=sampled[j]===null?NaN:Number(sampled[j]);
+    if(Number.isFinite(x)&&Number.isFinite(y))appendWithGap(signal,{x,y},100);
+    else if(Number.isFinite(x))appendWithGap(signal,{x,y:null},100);
+   }
+  }else appendWithGap(signal,{x:t0+bucketMs,y:null},100);
+ }
+ const shown=wienerDisplay(signal,c)
+  .filter(p=>p.x>=cut&&p.x<=newest+bucketMs)
+  .map(p=>({x:p.x,y:Number.isFinite(p.y)?unitValue(p.y):null}));
+ let min=Infinity,max=-Infinity,peak=null,latest=NaN,sumSq=0,count=0;
+ for(const p of shown){
+  if(!Number.isFinite(p.y))continue;
+  const y=p.y;
+  if(y<min)min=y;if(y>max)max=y;
+  if(!peak||Math.abs(y)>Math.abs(peak.y))peak=p;
+  latest=y;sumSq+=y*y;count++;
+ }
+ const chart=charts[n];
+ chart.data.datasets[0].data=shown;
+ chart.options.scales.x.min=cut;chart.options.scales.x.max=newest+bucketMs;
+ chart.options.scales.y.title.text=unit;
+ document.getElementById("unit-"+n).textContent="Прискорення, "+unit;
+ chart.update("none");
+ const rms=count?Math.sqrt(sumSq/count):NaN;
+ document.getElementById("stats-"+n).innerHTML=[
+  statBox("Поточне (Strong)",detail(latest)),
+  statBox("Макс. |значення| (Strong)",peak?detail(Math.abs(peak.y)):"—",peak?timeText(peak.x,true):""),
+  statBox("RMS (Strong)",detail(rms)),
+  statBox("Мінімум (Strong)",detail(min)),
+  statBox("Максимум (Strong)",detail(max)),
+  statBox("Пакетів / точок Strong",`${visible.length} / ${count}`,"Лише придатні точки після Wiener Strong; розриви не з’єднуються")
+ ].join("");
 }
 const stationMs=Number(status.station_time_ms);
 const uploadMs=Number(status.updated_ms);
@@ -258,8 +298,7 @@ document.getElementById("age").textContent=uploadAge===null?"—":`${Math.max(0,
 document.getElementById("footer").textContent=selectedId?`На сайт: 1 пакет/с, до ${Number(status.live_points_per_bucket||100)} реальних точок/с. Повний потік зберігається локально.`:"Графіки з’являться автоматично після надходження свіжих даних." ;
 }
 document.getElementById("window").addEventListener("change",()=>{dirty=true});
-modeSelect.addEventListener("change",()=>{dirty=true;render()});
-envelopeSelect.addEventListener("change",()=>{dirty=true;render()});
+unitSelect.addEventListener("change",()=>{try{localStorage.setItem("igs-s2dw-unit",unitSelect.value)}catch(_){}dirty=true;render()});
 document.getElementById("pause").addEventListener("change",e=>{paused=e.target.checked;if(paused)closeStreams();else connect()});
 stationSelect.addEventListener("change",e=>chooseStation(e.target.value));
 document.addEventListener("visibilitychange",()=>{if(document.hidden)closeStreams();else{discoverStations();if(!paused)connect()}});
