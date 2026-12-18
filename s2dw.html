@@ -155,7 +155,7 @@ function wienerDisplay(points,axis){
 }
 // Draw thresholds directly on canvas after the y scale is computed.
 // They are deliberately not datasets or annotations that influence the scale.
-const THRESHOLDS=[{g:.0005,color:"#eab308",label:"Жовта"},{g:.001,color:"#ff596d",label:"Червона"}];
+const THRESHOLDS=[{g:.0025,color:"#eab308",label:"Жовта"},{g:.005,color:"#ff596d",label:"Червона"}];
 function visibleThresholds(min,max){
  const result=[];
  for(const t of THRESHOLDS){
